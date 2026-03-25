@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { installWrangler } from "@cloudflare/cli/packages";
 import {
 	FatalError,
-	getLocalWorkerdCompatibilityDate,
+	getTodaysCompatDate,
 	parseJSONC,
 } from "@cloudflare/workers-utils";
 import { runCommand } from "../deployment-bundle/run-custom-build";
@@ -98,9 +98,7 @@ export async function runAutoConfig(
 			"The Output Directory is unexpectedly missing"
 		);
 
-		const { date: compatibilityDate } = getLocalWorkerdCompatibilityDate({
-			projectPath: autoConfigDetails.projectPath,
-		});
+		const compatibilityDate = getTodaysCompatDate();
 
 		const wranglerConfig: RawConfig = {
 			$schema: "node_modules/wrangler/config-schema.json",
