@@ -20,17 +20,25 @@ import {
 	GracePeriodSemaphore,
 	startGracePeriod,
 } from "./lib/gracePeriodSemaphore";
+import {
+	createReplayReadableStream,
+	getInvalidStoredStreamOutputError,
+	getStoredStreamOutputPreview,
+	StreamOutputState,
+} from "./lib/streams";
 import { TimePriorityQueue } from "./lib/timePriorityQueue";
 import {
 	isModifierKey,
 	MODIFIER_KEYS,
 	WorkflowInstanceModifier,
 } from "./modifier";
+import type { StreamOutputMeta } from "./lib/streams";
 import type { Event } from "./context";
 import type { InstanceMetadata, RawInstanceLog } from "./instance";
 import type { WorkflowEntrypoint, WorkflowEvent } from "cloudflare:workers";
 
 interface Env {
+	ENGINE: DurableObjectNamespace<Engine>;
 	USER_WORKFLOW: WorkflowEntrypoint;
 	STEP_LIMIT?: string; // JSON-encoded number from miniflare binding
 }
@@ -130,15 +138,22 @@ export class Engine extends DurableObject<Env> {
 							CHECK (action IN (0, 1)), -- guararentee that action can only be 0 or 1
 							UNIQUE (action, entryType, hash)
 						);
-					CREATE TABLE IF NOT EXISTS states (
-						id INTEGER PRIMARY KEY NOT NULL,
-						timestamp TIMESTAMP DEFAULT (DATETIME('now','subsec')),
-						groupKey TEXT,
-						target TEXT,
-						metadata TEXT,
-						event INTEGER NOT NULL
-					)
-					`);
+				CREATE TABLE IF NOT EXISTS states (
+					id INTEGER PRIMARY KEY NOT NULL,
+					timestamp TIMESTAMP DEFAULT (DATETIME('now','subsec')),
+					groupKey TEXT,
+					target TEXT,
+					metadata TEXT,
+					event INTEGER NOT NULL
+				);
+				CREATE TABLE IF NOT EXISTS streaming_step_chunks (
+					cache_key TEXT NOT NULL,
+					attempt INTEGER NOT NULL,
+					chunk_index INTEGER NOT NULL,
+					chunk BLOB NOT NULL,
+					PRIMARY KEY (cache_key, attempt, chunk_index)
+				) WITHOUT ROWID
+				`);
 				} catch (e) {
 					console.error(e);
 					throw e;
@@ -187,12 +202,52 @@ export class Engine extends DurableObject<Env> {
 		];
 
 		return {
-			logs: logs.map((log) => ({
-				...log,
-				metadata: JSON.parse(log.metadata),
-				group: log.groupKey,
-			})),
+			logs: logs.map((log) => {
+				const metadata = JSON.parse(log.metadata);
+				// Resolve stream output sentinels to human-readable previews
+				// so that callers (e.g. the local dev binding) receive a string
+				// instead of an opaque sentinel object.
+				if (
+					log.event === InstanceEvent.STEP_SUCCESS &&
+					metadata.result &&
+					typeof metadata.result === "object" &&
+					metadata.result.__streamOutput === true
+				) {
+					metadata.result = this.resolveStreamPreview(metadata.result);
+				}
+				return {
+					...log,
+					metadata,
+					group: log.groupKey,
+				};
+			}),
 		};
+	}
+
+	/**
+	 * Convert a stream output sentinel into a preview string.
+	 * Returns the first 1024 characters for text streams, or a
+	 * size summary for binary streams.
+	 */
+	private resolveStreamPreview(sentinel: {
+		cacheKey: string;
+		meta: StreamOutputMeta;
+	}): string {
+		const { cacheKey, meta } = sentinel;
+		try {
+			const preview = getStoredStreamOutputPreview({
+				storage: this.ctx.storage,
+				cacheKey,
+				meta,
+				maxChars: 1024,
+			});
+			if (preview.type === "text") {
+				return preview.output;
+			}
+			return `[ReadableStream (binary): ${meta.totalBytes} bytes]`;
+		} catch {
+			return `[ReadableStream: ${meta.totalBytes} bytes]`;
+		}
 	}
 
 	/**
@@ -426,6 +481,41 @@ export class Engine extends DurableObject<Env> {
 		}
 	}
 
+	/**
+	 * If the step result is a stream output sentinel, return a replay ReadableStream.
+	 * Otherwise return the value as-is.
+	 */
+	private maybeReplayStreamResult(result: unknown): unknown {
+		if (
+			result &&
+			typeof result === "object" &&
+			(result as Record<string, unknown>).__streamOutput === true
+		) {
+			const sentinel = result as {
+				__streamOutput: true;
+				cacheKey: string;
+				meta: StreamOutputMeta;
+			};
+			if (sentinel.meta.state !== StreamOutputState.Complete) {
+				return result;
+			}
+			const integrityError = getInvalidStoredStreamOutputError(
+				this.ctx.storage,
+				sentinel.cacheKey,
+				sentinel.meta
+			);
+			if (integrityError !== undefined) {
+				return result;
+			}
+			return createReplayReadableStream({
+				storage: this.ctx.storage,
+				cacheKey: sentinel.cacheKey,
+				meta: sentinel.meta,
+			});
+		}
+		return result;
+	}
+
 	private stepResultWaiters: Map<
 		string,
 		{ resolve: (v: unknown) => void; reject: (e: unknown) => void }
@@ -453,7 +543,7 @@ export class Engine extends DurableObject<Env> {
 			const { event, metadata } = rows[0];
 			const parsed = JSON.parse(metadata);
 			if (event === InstanceEvent.STEP_SUCCESS) {
-				return parsed?.result;
+				return this.maybeReplayStreamResult(parsed?.result);
 			}
 			if (event === InstanceEvent.STEP_FAILURE) {
 				throw parsed?.error ?? parsed;
@@ -477,7 +567,7 @@ export class Engine extends DurableObject<Env> {
 		}
 		if (event === InstanceEvent.STEP_SUCCESS) {
 			const result = metadata?.result;
-			waiter.resolve(result);
+			waiter.resolve(this.maybeReplayStreamResult(result));
 			this.stepResultWaiters.delete(group);
 		} else if (event === InstanceEvent.STEP_FAILURE) {
 			const error = metadata?.error ?? new Error("Step failed");
@@ -800,6 +890,7 @@ export class Engine extends DurableObject<Env> {
 	async attemptRestart() {
 		this.ctx.storage.sql.exec("DELETE FROM states");
 		this.ctx.storage.sql.exec("DELETE FROM priority_queue");
+		this.ctx.storage.sql.exec("DELETE FROM streaming_step_chunks");
 
 		const allKeys = await this.ctx.storage.list();
 		const preservedEventMapKeys = this.getMockedEventMapKeys(allKeys);

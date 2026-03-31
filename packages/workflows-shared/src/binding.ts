@@ -1,12 +1,4 @@
 import { RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
-import { InstanceEvent, instanceStatusName } from "./instance";
-import {
-	isUserTriggeredPause,
-	isUserTriggeredRestart,
-	isUserTriggeredTerminate,
-	WorkflowError,
-} from "./lib/errors";
-import { isValidWorkflowInstanceId } from "./lib/validators";
 import type {
 	DatabaseInstance,
 	DatabaseVersion,
@@ -15,6 +7,14 @@ import type {
 	EngineLogs,
 } from "./engine";
 import type { InstanceStatus as EngineInstanceStatus } from "./instance";
+import { InstanceEvent, instanceStatusName } from "./instance";
+import {
+	isUserTriggeredPause,
+	isUserTriggeredRestart,
+	isUserTriggeredTerminate,
+	WorkflowError,
+} from "./lib/errors";
+import { isValidWorkflowInstanceId } from "./lib/validators";
 
 type Env = {
 	ENGINE: DurableObjectNamespace<Engine>;
@@ -258,11 +258,13 @@ export class WorkflowHandle extends RpcTarget implements WorkflowInstance {
 				log.event === InstanceEvent.WAIT_COMPLETE
 		);
 
-		const stepOutputs = filteredLogs.map((log) =>
-			log.event === InstanceEvent.STEP_SUCCESS
-				? log.metadata.result
-				: log.metadata.payload
-		);
+
+		const stepOutputs = filteredLogs.map((log) => {
+			if (log.event === InstanceEvent.STEP_SUCCESS) {
+				return log.metadata.result;
+			}
+			return log.metadata.payload;
+		});
 
 		const workflowOutput =
 			logs.logs.find((log) => log.event === InstanceEvent.WORKFLOW_SUCCESS)
