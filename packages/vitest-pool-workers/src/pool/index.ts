@@ -307,7 +307,7 @@ async function buildProjectWorkerOptions(
 		// No compatibility date was provided, so use today's date
 		runnerWorker.compatibilityDate ??= getTodaysCompatDate();
 		log.info(
-			`No compatibility date was provided for project ${getRelativeProjectPath(project)}, defaulting to latest supported date ${runnerWorker.compatibilityDate}.`
+			`No compatibility date was provided for project ${getRelativeProjectPath(project)}, defaulting to today's date: ${runnerWorker.compatibilityDate}.`
 		);
 	}
 
