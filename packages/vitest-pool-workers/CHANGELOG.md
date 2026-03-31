@@ -1,5 +1,13 @@
 # @cloudflare/vitest-pool-workers
 
+## 0.14.1
+
+### Patch Changes
+
+- Updated dependencies [[`ab44870`](https://github.com/cloudflare/workers-sdk/commit/ab448708ba725b74927aff4d6e3f1f97dc9c2135), [`b9b7e9d`](https://github.com/cloudflare/workers-sdk/commit/b9b7e9d9feec8491f53d144a4fd239cfb66fcd41)]:
+  - wrangler@4.80.0
+  - miniflare@4.20260329.1
+
 ## 0.14.0
 
 ### Minor Changes
